@@ -1,0 +1,9 @@
+# more filters: higher order, longer windows (each line: paper mock and combined.dat, own template)
+input=combined.dat nbkg=1000 filters=SG:10:64
+input=combined.dat nbkg=1000 filters=SG:12:64
+input=combined.dat nbkg=1000 filters=SG:8:96
+input=combined.dat nbkg=1000 filters=SG:10:96
+input=combined.dat nbkg=1000 filters=SG:12:96
+input=combined.dat nbkg=1000 filters=SG:14:96
+input=combined.dat nbkg=1000 filters=SG:10:48
+input=combined.dat nbkg=1000 filters=SGW:10:64

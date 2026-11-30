@@ -1,0 +1,9 @@
+# one filter per line; arguments for scripts/filter_scan.jl (each filter builds its own template)
+mock=false input=combined.dat nbkg=1000 filters=SG:4:64
+mock=false input=combined.dat nbkg=1000 filters=SG:4:32
+mock=false input=combined.dat nbkg=1000 filters=SG:6:64
+mock=false input=combined.dat nbkg=1000 filters=SG:6:48
+mock=false input=combined.dat nbkg=1000 filters=SG:6:32
+mock=false input=combined.dat nbkg=1000 filters=SG:8:64
+mock=false input=combined.dat nbkg=1000 filters=SG:8:48
+mock=false input=combined.dat nbkg=1000 filters=SGW:8:64

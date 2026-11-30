@@ -16,11 +16,26 @@
         @test r.calibration.nbkg == 128 && 0 < r.calibration.p_bkg <= 1
         @test r.calibration.check !== nothing && length(r.calibration.check.rows) == 11
         @test r.calibration.check.smooth.eps_max < 0.01
-        @test r.calibration.scan !== nothing && length(r.calibration.scan.fp_tau) == 2
+        @test r.calibration.scan !== nothing && length(r.calibration.scan.fp_tau) == 2 && length(r.calibration.scan.valid) == 2
+        @test r.cfg.nboundary == BOUNDARY_ALL && r.cfg.c4 && r.calibration.bkg_model == :paper   # auto on the paper grid
         @test 0 < r.calibration.scan.p_scan <= 1
         @test length(r.tauscan) == 2 && all(row -> 0 < row.p <= 1, r.tauscan)
         @test f[1] <= r.run_frequency_hz[1] <= r.run_frequency_hz[2] <= f[end]
         @test r.summary.status isa String
+        # input: tab-separated file, frequencies rounded in the file; a non-uniform grid is refused
+        dat = joinpath(dir, "spec.dat")
+        open(io -> for i in eachindex(f); println(io, round(f[i]; digits = 4), '\t', x[i]); end, dat, "w")
+        xr, gr = Main.read_spectrum(dat)
+        @test xr == x && gr.nbins == length(f) && isapprox(gr.df_hz, f[2] - f[1]; rtol = 1e-9)
+        bad = joinpath(dir, "bad.dat"); fb = copy(f); fb[100] += 0.01 * (f[2] - f[1])
+        open(io -> for i in eachindex(f); println(io, fb[i], ' ', x[i]); end, bad, "w")
+        @test_throws ArgumentError Main.read_spectrum(bad)
+        # background model for the mocks: Eq. (27) only where it is valid
+        g1 = MadmaxRuns.SpectrumGrid(24576, 50e6 / 24576, 1e6)
+        @test Main.resolve_bkg_model(:auto, g1) == :data && Main.resolve_bkg_model(:auto, MadmaxRuns.PAPER_GRID) == :paper
+        @test_throws ArgumentError Main.resolve_bkg_model(:paper, g1)
+        @test Main.parse_K("all") == BOUNDARY_ALL && Main.parse_K("6") == 6
+        @test_throws ArgumentError Main.parse_K("-1")
         # unknown option and check without calibration are refused
         @test_throws ArgumentError Base.invokelatest(Main.main, ["input=$csv", "bogus=1", "output_root=$(joinpath(dir, "out"))"])
         @test_throws ArgumentError Base.invokelatest(Main.main, ["input=$csv", "calibrate=false", "check=true",

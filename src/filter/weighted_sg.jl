@@ -67,3 +67,27 @@ function weighted_smooth_direct(F::SGFilter, x::AbstractVector, wt::AbstractVect
         ((V' * Wd * V) \ (V' * Wd * x[j]))[1]
     end for i in 1:N]
 end
+
+# SG edge rule. Interior bins i = m+1 .. nfull-m keep the centred value a_0 of their own window. For the
+# first m bins the first complete window (bins 1 .. 2m+1, centre m+1) is fitted with the same degree,
+# kernel and weights, and its polynomial is evaluated off-centre at d = (i - (m+1))/m; the last m bins
+# use the last window in the same way. A degree-n polynomial is reproduced exactly in every bin.
+function sg_edge_values(F::SGFilter, x::AbstractVector, wt::AbstractVector)
+    m, n = F.m, F.n; nf = length(x)
+    length(wt) == nf && nf >= 2m + 1 || throw(DimensionMismatch("x and wt need the same length >= 2m+1"))
+    V = sg_vandermonde(n, m)
+    fw = F.kind == :SGW ? [cos(pi * d / (2(m + 1)))^4 for d in -m:m] : ones(2m + 1)
+    function ends(j)
+        sw = sqrt.(fw .* view(wt, j))
+        a = (sw .* V) \ (sw .* view(x, j))
+        return [sum(a[k+1] * t^k for k in 0:n) for t in (-m:m) ./ m]
+    end
+    lo = ends(1:2m+1); hi = ends(nf-2m:nf)
+    return lo[1:m], hi[m+2:end]
+end
+
+# Full-length weighted SG smooth with the edge rule (nfull bins).
+function smooth_full(c::WSGCache, x::AbstractVector, wt::AbstractVector)
+    lo, hi = sg_edge_values(c.F, x, wt)
+    return [lo; weighted_smooth(c, x, wt); hi]
+end

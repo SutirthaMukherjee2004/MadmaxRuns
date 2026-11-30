@@ -64,7 +64,7 @@ export SpectrumGrid, PAPER_GRID, frequencies, background, nominal_background, me
 export SGFilter, sg_kernel, sgw_kernel, residual_kernel, transfer_function, linear_residual,
        linear_residual!, smooth_unweighted, weighted_smooth, weighted_smooth_direct, kernel_moments,
        noise_pass_fraction
-export NoiseFit, estimate_noise, window_fit, lsq_noise_fit, sigma_profile
+export NoiseFit, estimate_noise, window_fit, lsq_noise_fit, sigma_profile, noise_full, smooth_full, sg_edge_values, BOUNDARY_ALL
 export retained_modes, removed_modes, retained_fraction, whiten, whiten!, whitened_fourier
 export BoundaryBasis, boundary_responses, boundary_patterns, remove_boundary, boundary_end_bins,
        tau0_exact, tau0_closed, boundary_significance

@@ -6,6 +6,7 @@ Base.@kwdef struct PipelineConfig
     drop_nyquist::Bool = true
     W::Int = 96
     estimator::Symbol = :window
+    c4::Bool = false          # divide window scatters by c4(W-3) (unbiased sigma); paper Eq. (18) has no c4
     tol::Float64 = 1e-10
     maxit::Int = 60
     boundary_removal::Bool = true

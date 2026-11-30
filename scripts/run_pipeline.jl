@@ -2,29 +2,51 @@ using MadmaxRuns, DelimitedFiles, Random, Printf, Statistics, LinearAlgebra
 const MR = MadmaxRuns
 include(joinpath(@__DIR__, "spectrum_calibration.jl"))
 
+# Reads frequency_hz,power (or power alone on the paper grid). Columns may be separated by commas, tabs
+# or spaces; lines starting with # are comments. The frequencies must be uniformly spaced: a deviation
+# from the straight line through the first and last frequency of up to GRID_TOL of the bin width is
+# accepted as rounding in the file (it is reported), anything larger is refused.
+const GRID_TOL = 1e-3
+
 function read_spectrum(path)
-    isfile(path) || throw(ArgumentError("spectrum CSV does not exist: $path"))
+    isfile(path) || throw(ArgumentError("spectrum file does not exist: $path"))
+    first_line = ""
+    for l in eachline(path)
+        t = strip(l)
+        isempty(t) || startswith(t, '#') || (first_line = t; break)
+    end
     d = try
-        readdlm(path, ',', Float64; comments = true)
+        occursin(',', first_line) ? readdlm(path, ',', Float64; comments = true) : readdlm(path, Float64; comments = true)
     catch err
         err isa InterruptException && rethrow()
-        throw(ArgumentError("could not read $path as a headerless numeric CSV: $(sprint(showerror, err))"))
+        throw(ArgumentError("could not read $path as headerless numeric columns: $(sprint(showerror, err))"))
     end
-    size(d, 2) in (1, 2) || throw(ArgumentError("CSV must contain power or frequency_hz,power"))
-    all(v -> v isa Real && isfinite(v), d) || throw(ArgumentError("CSV must contain only finite numbers"))
+    size(d, 2) in (1, 2) || throw(ArgumentError("the file must contain power or frequency_hz,power"))
+    all(v -> v isa Real && isfinite(v), d) || throw(ArgumentError("the file must contain only finite numbers"))
     if size(d, 2) == 1
         size(d, 1) == MR.PAPER_GRID.nbins ||
-            throw(ArgumentError("power-only CSV must have $(MR.PAPER_GRID.nbins) rows; use frequency_hz,power for other grids"))
+            throw(ArgumentError("a power-only file must have $(MR.PAPER_GRID.nbins) rows; use frequency_hz,power for other grids"))
         return vec(d), MR.PAPER_GRID
     end
-    size(d, 1) >= 2 || throw(ArgumentError("CSV needs at least two frequency bins"))
-    f = d[:, 1]; x = d[:, 2]
-    spacings = diff(f)
-    df = first(spacings)
-    tol = max(1e-8 * df, 8eps(maximum(abs, f)))
-    all(s -> isfinite(s) && s > 0 && abs(s - df) <= tol, spacings) ||
-        throw(ArgumentError("frequencies must be strictly increasing and uniformly spaced in Hz"))
-    return x, MR.SpectrumGrid(length(x), df, f[1])
+    size(d, 1) >= 2 || throw(ArgumentError("the file needs at least two frequency bins"))
+    f = d[:, 1]; x = d[:, 2]; n = length(f)
+    df = (f[end] - f[1]) / (n - 1)
+    isfinite(df) && df > 0 && all(>(0), diff(f)) ||
+        throw(ArgumentError("frequencies must be strictly increasing"))
+    dev = maximum(abs(f[i] - (f[1] + (i - 1) * df)) for i in 1:n) / df
+    dev <= GRID_TOL || throw(ArgumentError(@sprintf("frequencies are not uniformly spaced: a bin deviates by %.3g bin widths from the uniform grid", dev)))
+    dev > 1e-8 && log_message(@sprintf("input: frequencies deviate from a uniform grid by at most %.2g bin widths (rounding in the file); the uniform grid f_1 + (i-1) %.6f Hz is used", dev, df))
+    return x, MR.SpectrumGrid(n, df, f[1])
+end
+
+# K=all (default): remove every boundary pattern above round-off, i.e. the whole span of the responses
+# to the end bins, so the result does not depend on what the spectrum or a mock holds in its first and
+# last 2m bins. K=0 switches the removal off; K=6 is the paper's setting.
+function parse_K(value)
+    lowercase(value) == "all" && return MR.BOUNDARY_ALL
+    K = tryparse(Int, value)
+    K !== nothing && K >= 0 || throw(ArgumentError("K must be all or a nonnegative integer, got '$value'"))
+    return K
 end
 
 function bool_option(value)
@@ -36,15 +58,14 @@ end
 function process_spectrum(kw, checkpoint_dir, data_dir)
     get(k, d) = haskey(kw, k) ? kw[k] : d
     n = parse(Int, get("n", "4")); m = parse(Int, get("m", "64"))
-    K = parse(Int, get("K", "6")); seed = parse(Int, get("seed", "2026"))
+    K = parse_K(get("K", "all")); seed = parse(Int, get("seed", "2026"))
     nnull = parse(Int, get("nnull", "0")); nfilt = parse(Int, get("nfilt", "0"))
     nnull >= 0 && nfilt >= 0 || throw(ArgumentError("null replica counts must be nonnegative"))
-    K >= 0 || throw(ArgumentError("K must be nonnegative"))
     filt_reestimate = bool_option(get("filt_reestimate", "false"))
     resume = bool_option(get("resume", "true"))
     calibrate = bool_option(get("calibrate", "true"))
-    bkg_model = Symbol(lowercase(get("bkg_model", "paper")))
-    bkg_model in (:paper, :data) || throw(ArgumentError("bkg_model must be paper or data"))
+    bkg_model = Symbol(lowercase(get("bkg_model", "auto")))
+    bkg_model in (:auto, :paper, :data) || throw(ArgumentError("bkg_model must be auto, paper or data"))
     calib_signal = parse(Float64, get("calib_signal", "3"))
     isfinite(calib_signal) && calib_signal >= 0 || throw(ArgumentError("calib_signal must be a nonnegative peak in units of sigma"))
     nbkg = !calibrate ? 0 : haskey(kw, "nbkg") ? parse(Int, kw["nbkg"]) : ask_background_count(5000)
@@ -58,7 +79,7 @@ function process_spectrum(kw, checkpoint_dir, data_dir)
     x, grid = haskey(kw, "input") ? read_spectrum(kw["input"]) : (nothing, MR.PAPER_GRID)
     cfg = PipelineConfig(n = n, m = m, kind = Symbol(get("kind", "SG")), tau = parse(Float64, get("tau", "1e-7")),
                          W = parse(Int, get("W", "96")), estimator = Symbol(get("estimator", "window")),
-                         boundary_removal = K > 0, nboundary = max(K, 1), pk_order = parse(Int, get("pk_order", "2")),
+                         c4 = bool_option(get("c4", "true")), boundary_removal = K > 0, nboundary = max(K, 1), pk_order = parse(Int, get("pk_order", "3")),
                          maxit = parse(Int, get("maxit", "60")), tol = parse(Float64, get("tol", "1e-10")), grid = grid)
     grid.nbins > 4m || throw(ArgumentError("the spectrum must have more than 4m bins"))
     cfg.estimator in (:window, :lsq) || throw(ArgumentError("estimator must be window or lsq"))
@@ -76,7 +97,10 @@ function process_spectrum(kw, checkpoint_dir, data_dir)
         log_message(@sprintf("step 1: simulated spectrum (%s, \u03c3/b_med = %.2f %%, axion peak %.1f \u03c3)", model, 100level, peak))
     end
     all(isfinite, x) || throw(ArgumentError("spectrum contains non-finite values"))
-    calib = (; nbkg, bkg_model, peak = calib_signal, check, taus)
+    template = haskey(kw, "template") ? Tuple(parse.(Int, split(kw["template"], ','))) : nothing
+    template === nothing || (length(template) == 2 && template[1] >= 0 && template[2] >= 1) ||
+        throw(ArgumentError("template must be n,m of the SG filter used to smooth the calibration background"))
+    calib = (; nbkg, bkg_model, peak = calib_signal, check, taus, template)
     run = MR.CheckpointRun(checkpoint_dir, (; cfg, x, seed, nnull, nfilt, filt_reestimate, calib); resume)
     kind = haskey(kw, "input") ? "measured" : "mock"
     out = get("out", joinpath(data_dir, "$(kind)_$(run.signature[1:12]).jls"))
@@ -116,7 +140,9 @@ function score_spectrum(run, cfg, x; seed, nnull, nfilt, filt_reestimate, out, c
     log_message("          \u03c3\u03020 history: " * join([@sprintf("%.8g", v) for v in nf.sigma0_hist], " "))
     log_message("          \u03c3\u03021 history: " * join([@sprintf("%.8g", v) for v in nf.sigma1_hist], " "))
     if r.boundary !== nothing
-        log_message("step 8: boundary singular values " * join([@sprintf("%.4g", v) for v in r.boundary.s[1:min(6, end)]], ", "))
+        B = r.boundary
+        log_message(@sprintf("step 8: %d boundary patterns removed%s; singular values ", B.K, cfg.nboundary == MR.BOUNDARY_ALL ? " (all above round-off)" : "") *
+                    join([@sprintf("%.4g", v) for v in B.s[1:min(6, end)]], ", ") * @sprintf(" ... %.3g", B.s[max(B.K, 1)]))
     end
     run_freq = run_frequencies(cfg, r.run)
     log_message(@sprintf("step 9: T = %.4f (RunStatistics.t_obs), run %d\u2013%d of the tested bins = %.6f\u2013%.6f MHz (%d bins)",
@@ -144,7 +170,7 @@ function score_spectrum(run, cfg, x; seed, nnull, nfilt, filt_reestimate, out, c
     end
     scan = isempty(calib.taus) ? nothing : scan_tau(S, cfg, x, nf, calib.taus)
     calibration = calib.nbkg > 0 ?
-        calibrate_spectrum(run, S, cfg, nf, r; nbkg = calib.nbkg, bkg_model = calib.bkg_model, peak = calib.peak, seed,
+        calibrate_spectrum(run, S, cfg, x, nf, r; nbkg = calib.nbkg, bkg_model = calib.bkg_model, peak = calib.peak, seed, template = calib.template,
                            check = calib.check, scan) :
         nothing
     if scan !== nothing && calibration === nothing
@@ -196,24 +222,38 @@ run_frequencies(cfg, run) = run[1] > 0 ?
 # calibrated (P_K: validated to 1e-4 in App. G; p_bkg: resolution 1/(nbkg + 1)).
 function result_summary(cfg, S, r, log10p, run_freq, cal)
     checked = cal !== nothing && cal.check !== nothing
-    status = cal === nothing ? "NOT CALIBRATED (calibrate=false)" :
-             !cal.calibrated ? "NOT TRUSTWORTHY: calibration failed" :
-             checked && !cal.check.passed ? "NOT TRUSTWORTHY: the data violate the assumptions (check failed)" :
-             !checked ? "CALIBRATED, assumptions not checked (run with check=true)" : "CALIBRATED AND CHECKED"
+    cs = cal === nothing || cal.scan === nothing ? nothing : cal.scan.calibrated
+    status = cal === nothing ? "no calibration run (calibrate=false)" :
+             checked && !cal.check.passed ? (cal.calibrated ? @sprintf("calibrated at tau = %.1e; residual check not passed (see the check lines)", cfg.tau) :
+                                             @sprintf("not calibrated at tau = %.1e%s; residual check not passed (see the check lines)", cfg.tau,
+                                                      cs === nothing ? "" : "; calibrated at tau = " * join([@sprintf("%.0e", t) for t in cs.taus], ", "))) :
+             !cal.calibrated && cs !== nothing ? @sprintf("not calibrated at tau = %.1e; calibrated at tau = %s", cfg.tau,
+                      join([@sprintf("%.0e", t) for t in cs.taus], ", ")) :
+             !cal.calibrated ? @sprintf("not calibrated at tau = %.1e", cfg.tau) :
+             !checked ? "calibrated; residual check not run (check=true)" : "calibrated; residual check passed"
     floor_pk = MR.PK_TAIL_SWITCH
     floor_mc = cal === nothing ? NaN : 1 / (cal.nbkg + 1)
+    status = @sprintf("%s(%d,%d), K = %s: ", cfg.kind, cfg.n, cfg.m, cfg.nboundary == MR.BOUNDARY_ALL ? "all" : string(cfg.nboundary)) * status
     log_message("RESULT: " * status)
-    log_message(@sprintf("RESULT: T = %.4f, strongest run %.6f\u2013%.6f MHz, p(P_K) = %.4g (log10 %.2f)%s",
-                         r.T, run_freq[1] / 1e6, run_freq[2] / 1e6, r.p_pk, log10p,
-                         r.T > S.pk.tail_t ? ", below the validated range" : ""))
-    cal === nothing || log_message(@sprintf("RESULT: p_bkg %s %.4g from %d background realisations",
-                                            cal.p_bkg_limit ? "<" : "=", cal.p_bkg, cal.nbkg))
+    taunote = cal === nothing ? " (not calibrated)" : cal.calibrated ? " (calibrated)" : " (not calibrated)"
+    log_message(@sprintf("RESULT: at tau = %.1e%s: T = %.4f, strongest run %.6f\u2013%.6f MHz, p(P_K) = %.4g (log10 %.2f)%s",
+                         cfg.tau, taunote, r.T, run_freq[1] / 1e6, run_freq[2] / 1e6, r.p_pk, log10p,
+                         r.T > S.pk.tail_t ? ", below the validated range of P_K" : ""))
+    cal === nothing || log_message(@sprintf("RESULT: at tau = %.1e: p_bkg %s %.4g, rank of T among %d mocks built from the fitted background and noise",
+                                            cfg.tau, cal.p_bkg_limit ? "<" : "=", cal.p_bkg, cal.nbkg))
     cal === nothing || cal.scan === nothing ||
-        log_message(@sprintf("RESULT: tau scan: smallest p %.4g at tau = %.1e; trials-corrected p_scan %s %.4g",
+        log_message(@sprintf("RESULT: tau scan, all thresholds: smallest p %.4g at tau = %.1e; trials-corrected p_scan %s %.4g",
                              cal.scan.min_p, cal.scan.best_tau, cal.scan.p_scan_limit ? "<" : "=", cal.scan.p_scan))
+    if cs !== nothing
+        log_message(@sprintf("RESULT: smallest calibrated tau = %.1e: T = %.4f, strongest run %.6f\u2013%.6f MHz, p(P_K) = %.4g%s, p_bkg %s %.4g",
+                             cs.smallest_tau, cs.T, cs.run_frequency_hz[1] / 1e6, cs.run_frequency_hz[2] / 1e6, cs.p,
+                             cs.beyond ? " (below the validated range of P_K)" : "", cs.p_bkg_limit ? "<" : "=", cs.p_bkg))
+        log_message(@sprintf("RESULT: tau scan, calibrated thresholds only (%s): smallest p %.4g at tau = %.1e; trials-corrected p_scan %s %.4g",
+                             join([@sprintf("%.0e", t) for t in cs.taus], ", "), cs.min_p, cs.best_tau, cs.p_scan_limit ? "<" : "=", cs.p_scan))
+    end
     log_message(@sprintf("RESULT: significance is calibrated down to p = %.0e (P_K)%s; smaller p values are not calibrated by this run",
                          floor_pk, cal === nothing ? "" : @sprintf(" and p = %.1e (Monte Carlo)", floor_mc)))
-    log_message("RESULT: before claiming a detection, validate the false-positive rate on signal-free instrument spectra (scripts/validate_nulls.jl) and correct for the number of spectra searched")
+    log_message("RESULT: the false-positive rate on signal-free instrument spectra (scripts/validate_nulls.jl) and the number of spectra searched are not included in these p values")
     return (; status, T = r.T, p_pk = r.p_pk, log10p, run_frequency_hz = run_freq,
             p_bkg = cal === nothing ? NaN : cal.p_bkg, p_bkg_limit = cal === nothing ? false : cal.p_bkg_limit,
             calibrated_to_pk = floor_pk, calibrated_to_mc = floor_mc)
@@ -222,11 +262,11 @@ end
 const USAGE = """
 usage: julia --project=. -t auto scripts/run_pipeline.jl [key=value ...]
 
-Real spectrum:   input=spectrum.csv   (CSV: frequency_hz,power; one row per bin)
+Real spectrum:   input=spectrum.csv   (frequency_hz,power per row; comma, tab or space separated)
 Mock spectrum:   model=homo|hetero level=0.05 signal=0   (no input=)
 
-Analysis:     n=4 m=64 kind=SG|SGW tau=1e-7 K=6 W=96 estimator=window|lsq maxit=60 tol=1e-10 pk_order=2 seed=2026
-Calibration:  calibrate=true nbkg=5000 (asked in a terminal if omitted) bkg_model=paper|data calib_signal=3
+Analysis:     n=4 m=64 kind=SG|SGW tau=1e-7 K=all W=96 c4=true estimator=window|lsq maxit=60 tol=1e-10 pk_order=3 seed=2026
+Calibration:  calibrate=true nbkg=5000 (asked in a terminal if omitted) bkg_model=auto|paper|data calib_signal=3 template=n,m
 Check:        check=false   (true: test the measured residual against the noise-only mocks; recommended for real data)
 Tau scan:     tauscan=false (true: repeat the analysis at tau = 1e-7..0.2 with the same SG filter) or taus=1e-7,1e-5,...
 MC nulls:     nnull=0 nfilt=0 filt_reestimate=false
@@ -254,10 +294,10 @@ function main(args)
     open_log(logfile)
     try
         log_message("Starting single-spectrum run in $(paths.root)")
-        allowed = ("input", "out", "n", "m", "K", "seed", "nnull", "nfilt", "kind", "tau", "W",
+        allowed = ("input", "out", "n", "m", "K", "c4", "seed", "nnull", "nfilt", "kind", "tau", "W",
                    "estimator", "pk_order", "maxit", "tol", "model", "level", "signal",
                    "checkpoint_dir", "log", "resume", "filt_reestimate", "output_root",
-                   "calibrate", "nbkg", "bkg_model", "calib_signal", "check", "tauscan", "taus")
+                   "calibrate", "nbkg", "bkg_model", "calib_signal", "check", "tauscan", "taus", "template")
         for key in keys(kw)
             key in allowed || throw(ArgumentError("unknown pipeline option '$key'"))
         end

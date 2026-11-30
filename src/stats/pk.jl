@@ -115,17 +115,19 @@ struct PKModel
     order::Int
     tail_t::Float64
     tail_logratio::Float64
+    xtab::Any                   # order 3: EqIntegralTable (src/stats/pk_exact.jl), otherwise nothing
 end
 function PKModel(N::Integer, Ng::Integer, K::AbstractVector{<:Integer}; qmax::Integer = 60, order::Integer = 2)
-    order in (1, 2) || throw(ArgumentError("order must be 1 or 2"))
+    order in (1, 2, 3) || throw(ArgumentError("order must be 1, 2 or 3"))
     gamma, kappa = gamma_lags(N, K, qmax + 1)
     eq = Vector{EqData}(undef, qmax)
     Threads.@threads for q in 1:qmax
         eq[q] = EqData(gamma, q)
     end
-    M = PKModel(N, Ng, collect(K), kappa, gamma, eq, order, Inf, 0.0)
+    xtab = order == 3 ? EqIntegralTable(gamma, eq, Ng) : nothing
+    M = PKModel(N, Ng, collect(K), kappa, gamma, eq, order, Inf, 0.0, xtab)
     tail_t, tail_logratio = pk_tail_match(M)
-    return PKModel(N, Ng, collect(K), kappa, gamma, eq, order, tail_t, tail_logratio)
+    return PKModel(N, Ng, collect(K), kappa, gamma, eq, order, tail_t, tail_logratio, xtab)
 end
 
 function logsumexp_acc(a::Real, b::Real)
@@ -143,7 +145,8 @@ function pk_terms(M::PKModel, t::Real, Eqf, strict::Bool)
     for d in M.eq
         lpi = -(d.q + 2) * log(2.0) + logPsibar(d.q, t)
         lpi == -Inf && continue
-        E = Eqf !== nothing ? Eqf(d.q, t) : (M.order == 2 ? Eq_second(d, t) : Eq_first(d, t))
+        E = Eqf !== nothing ? Eqf(d.q, t) :
+            M.order == 3 ? Eq_third(d, M.xtab, M.gamma, t) : M.order == 2 ? Eq_second(d, t) : Eq_first(d, t)
         if !isfinite(E) || E < 0
             dropped_lpi = logsumexp_acc(dropped_lpi, lpi); dropped_q = max(dropped_q, d.q)
             S -= exp(lpi)
@@ -217,9 +220,20 @@ function pk_logsurvival(M::PKModel, t::Real)
     isfinite(t) || throw(DomainError(t, "SQUARES statistic must be finite"))
     t <= 0 && return 0.0
     if t <= M.tail_t
-        l = pk_logcdf(M, t, nothing, nothing, true)
-        l < 0 || throw(DomainError(l, "invalid log P_K CDF at T=$t"))
-        return log(-expm1(l))
+        l = pk_logcdf(M, t, nothing, nothing, false)
+        isfinite(l) && l < 0 && return log(-expm1(l))
+        # Rule 1 can fail at an isolated T below the switch point (seen for strong mode removal, e.g.
+        # SG(8, 24) at tau = 1e-7). Freeze the factor p_K/p_BC at the nearest valid T below, as in the
+        # tail; the factor decreases with T, so this is conservative.
+        t0 = t
+        while t0 > PK_TAIL_STEP
+            t0 -= 0.01
+            l0 = pk_logcdf(M, t0, nothing, nothing, false)
+            if isfinite(l0) && l0 < 0
+                return min(0.0, pbc_logsurvival(t, M.Ng) + log(-expm1(l0)) - pbc_logsurvival(t0, M.Ng))
+            end
+        end
+        throw(DomainError(t, "P_K is not defined at or below T = $t"))
     end
     return min(0.0, pbc_logsurvival(t, M.Ng) + M.tail_logratio)
 end

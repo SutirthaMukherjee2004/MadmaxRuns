@@ -44,6 +44,40 @@ function calibration_background_scale(grid, bhat)
     return median(bhat) / mb
 end
 
+# Eq. (27) is defined on the paper band and is negative below about 4 MHz; it can be used for mocks only
+# on a grid inside that band where it is positive in every bin.
+function paper_model_valid(grid)
+    P = MR.PAPER_GRID
+    lo = P.fref_hz; hi = P.fref_hz + (P.nbins - 1) * P.df_hz
+    glo = grid.fref_hz; ghi = grid.fref_hz + (grid.nbins - 1) * grid.df_hz
+    tol = 1e-6 * P.df_hz
+    glo >= lo - tol && ghi <= hi + tol || return false
+    return all(>(0), nominal_background(; grid))
+end
+on_paper_grid(grid) = grid.nbins == MR.PAPER_GRID.nbins && isapprox(grid.df_hz, MR.PAPER_GRID.df_hz; rtol = 1e-6) &&
+                      isapprox(grid.fref_hz, MR.PAPER_GRID.fref_hz; rtol = 1e-6)
+
+# bkg_model=auto: the paper model for a spectrum on the paper grid (the setting of the paper's mocks),
+# the fitted background of the spectrum otherwise.
+function resolve_bkg_model(bkg_model::Symbol, grid)
+    bkg_model == :auto && return on_paper_grid(grid) ? :paper : :data
+    bkg_model == :paper && !paper_model_valid(grid) &&
+        throw(ArgumentError("bkg_model=paper: Eq. (27) is not valid on this frequency grid (outside the paper band or not positive in every bin); use bkg_model=data or auto"))
+    return bkg_model
+end
+
+# Mock background from the measured spectrum: the weighted SG smooth with the edge rule (no constant at
+# the ends), applied twice to reduce the imprint of the measured noise. Full length, nfull bins.
+function calibration_template(S, x, nf; template = nothing)
+    sfull = MR.noise_full(S.F, x, nf)[2]
+    wt = 1 ./ max.(sfull, 0.1 * mean(abs, sfull)) .^ 2
+    # template smoother: the analysis filter, or (template = (n, m)) another SG filter. A smoother that
+    # passes less of the modes kept by the analysis filter puts less of the measured noise into the mocks.
+    c = template === nothing ? S.wsg : MR.WSGCache(SGFilter(template[1], template[2]; kind = :SG), length(x))
+    b1 = MR.smooth_full(c, x, wt)
+    return MR.smooth_full(c, b1, wt)
+end
+
 function mock_noise_sigma(sigma0, sigma1, b)
     s = sigma0 .+ sigma1 .* b
     floor = 0.1 * median(abs.(s))
@@ -145,9 +179,9 @@ end
 # App. B, Eq. (B.2): relative error of E[r_i^2] = q sigma_i^2 caused by the change of the fitted noise
 # inside the filter window, eps_i = (1/q) sum_{0<|d|<=m} g_d^2 (sigma_(i+d)^2 / sigma_i^2 - 1), and
 # Eq. (B.4)-(B.5): the largest relative change Delta_i of the fitted background across the window.
-function smoothness_diagnostics(S, cfg, nf)
+function smoothness_diagnostics(S, cfg, nf, x)
     m = cfg.m; g = S.F.g; q = S.q
-    sfull = MR.pad_edges(nf.sigma, m); bfull = MR.pad_edges(nf.bhat, m)
+    bfull, sfull = MR.noise_full(S.F, x, nf)
     eps = 0.0; delta = 0.0
     for i in S.rows
         c = i + m
@@ -201,23 +235,19 @@ function is_fit_failure(err)
            occursin("fitted background contains a non-finite value", msg) || occursin("noise fit has non-finite parameters", msg)
 end
 
-function calibrate_spectrum(run, S, cfg, nf, data_result; nbkg::Integer, bkg_model::Symbol, peak::Real, seed::Integer,
+function calibrate_spectrum(run, S, cfg, x, nf, data_result; nbkg::Integer, bkg_model::Symbol, peak::Real, seed::Integer, template = nothing,
                             check::Bool = false, scan = nothing)
     nscan = scan === nothing ? 0 : length(scan.setups)
     T_obs = data_result.T
     grid = cfg.grid; m = cfg.m
-    bmodel_full = MR.pad_edges(nf.bhat, m)
+    bkg_model = resolve_bkg_model(bkg_model, grid)
+    bmodel_full = bkg_model == :data ? calibration_template(S, x, nf; template) : Float64[]
     scale = bkg_model == :paper ? calibration_background_scale(grid, nf.bhat) : 1.0
-    if bkg_model == :paper && !(isapprox(grid.fref_hz, MR.PAPER_GRID.fref_hz; rtol = 1e-6) &&
-                                isapprox(grid.df_hz, MR.PAPER_GRID.df_hz; rtol = 1e-6) &&
-                                grid.nbins == MR.PAPER_GRID.nbins)
-        log_message("calibration: the frequency grid differs from the paper grid; Eq. (27) is evaluated on this grid")
-    end
     centre, offset = calibration_line_centre(grid, m)
     area = peak > 0 ? line_area_for_peak(MR.AxionLine(), 3.4, peak) : 0.0
     profile = peak > 0 ? line_profile(MR.AxionLine(), area, 3.4, grid.nbins, centre - 0.5) : zeros(grid.nbins)
     log_message(@sprintf("calibration: %d background realisations (%s), noise σ = %.6g + %.6g b, axion peak %.1fσ at f - f_ref = %.4f MHz%s",
-                         nbkg, bkg_model == :paper ? "Eq. (27), r_k ~ N(0,1), scaled to the fitted median" : "fitted background of the spectrum",
+                         nbkg, bkg_model == :paper ? "Eq. (27), r_k ~ N(0,1), scaled to the fitted median" : "fitted background of the spectrum: weighted SG" * (template === nothing ? "" : "($(template[1]), $(template[2]))") * " with the edge rule, smoothed twice",
                          nf.sigma0, nf.sigma1, peak, offset / 1e6, check ? ", residual check on" : ""))
 
     T0 = Float64[]; T1 = Float64[]; diags = NamedTuple[]; nfloored = 0
@@ -310,12 +340,13 @@ function calibrate_spectrum(run, S, cfg, nf, data_result; nbkg::Integer, bkg_mod
         @sprintf("calibration: measured T = %.4f: %d of %d noise-only mocks reach it (failed chains counted), p_bkg = %.5g",
                  T_obs, n_ge + nfail0, nbkg, p_bkg))
     if calibrated
-        log_message("calibration: PASSED, the p values of this chain are flat for spectra like this one")
+        log_message("calibration: the p values of this chain are flat for mocks built from this spectrum's fitted background and noise" *
+                    (bkg_model == :data ? " (background structure removed by the smoothing is not in the mocks; run check=true)" : ""))
     else
         reasons = String[]
         flat || push!(reasons, "the noise-only p values are not flat")
         enough || push!(reasons, @sprintf("%.2f %% of the noise-only mock chains failed (limit %.0f %%)", 100frac0, 100CALIB_MAX_FAIL))
-        log_message("calibration: FAILED (" * join(reasons, "; ") * "); do not trust p from P_K, use p_bkg and inspect the histogram")
+        log_message("calibration: not calibrated at this tau (" * join(reasons, "; ") * "); P_K p values at tau = $(cfg.tau) are not calibrated for this spectrum; p_bkg is the Monte Carlo rank of T among the same mocks")
     end
 
     scanres = nothing
@@ -324,21 +355,62 @@ function calibrate_spectrum(run, S, cfg, nf, data_result; nbkg::Integer, bkg_mod
         LP0 = [logp(scan.setups[k], TS0[i, k]) for i in axes(TS0, 1), k in 1:nscan]
         LP1 = [logp(scan.setups[k], TS1[i, k]) for i in axes(TS1, 1), k in 1:nscan]
         fp_tau = [(count(<=(log10(0.05)), view(LP0, :, k)) + nfail0) / nbkg for k in 1:nscan]
+        fp_tau_ok = [count(<=(log10(0.05)), view(LP0, :, k)) / size(LP0, 1) for k in 1:nscan]
+        ks_tau = [ks_uniform(10.0 .^ view(LP0, :, k)).p for k in 1:nscan]
         tp_tau = isempty(T1) ? fill(NaN, nscan) : [count(<=(log10(0.05)), view(LP1, :, k)) / size(LP1, 1) for k in 1:nscan]
+        T_tau = [row.T for row in scan.rows]
+        p_bkg_tau = [(1 + count(>=(T_tau[k]), view(TS0, :, k)) + nfail0) / (nbkg + 1) for k in 1:nscan]
+        p_bkg_tau_limit = [count(>=(T_tau[k]), view(TS0, :, k)) + nfail0 == 0 for k in 1:nscan]
+        # A threshold is calibrated when its noise-only p values are flat, by the same rule as above. The
+        # decision uses the mocks only, never the measured T, so the trials correction over the
+        # calibrated thresholds below remains exact.
+        valid = [abs(fp_tau[k] - 0.05) <= 3 * err05 && abs(fp_tau_ok[k] - 0.05) <= 3 * err05 && ks_tau[k] > 0.01 && enough for k in 1:nscan]
+        log_message("calibration: tau scan on the noise-only and signal realisations (same scan as the measured spectrum)")
+        for k in 1:nscan
+            log_message(@sprintf("calibration:   tau = %.1e  false positives f(p <= 0.05) = %.4f ± %.4f, KS p = %.3g  %-14s  injected line found in %.4f   measured T = %.3f: p_bkg %s %.4g",
+                                 scan.taus[k], fp_tau[k], err05, ks_tau[k], valid[k] ? "calibrated" : "not calibrated", tp_tau[k],
+                                 T_tau[k], p_bkg_tau_limit[k] ? "<" : "=", p_bkg_tau[k]))
+        end
+        # Monte Carlo reference without P_K: per tau, the paper's H0^filt null (white noise with the
+        # spectrum's fitted sigma-hat through the same chain); a mock's Monte Carlo p is its rank in it.
+        nulls = MR.run_stage(run, :calibration_mc_nulls) do
+            [sort(MR.null_filt(scan.setups[k], [nf.sigma], nbkg; seed = seed + 307, reestimate = false).T) for k in 1:nscan]
+        end
+        pmc(T, k) = (1 + length(nulls[k]) - searchsortedfirst(nulls[k], T) + 1) / (length(nulls[k]) + 1)
+        fp_mc_tau = [(count(i -> pmc(TS0[i, k], k) <= 0.05, axes(TS0, 1)) + nfail0) / nbkg for k in 1:nscan]
+        tp_mc_tau = isempty(T1) ? fill(NaN, nscan) : [count(i -> pmc(TS1[i, k], k) <= 0.05, axes(TS1, 1)) / size(TS1, 1) for k in 1:nscan]
+        for k in 1:nscan
+            log_message(@sprintf("calibration:   tau = %.1e  Monte Carlo (H0^filt, %d replicas): false positives %.4f, injected line found in %.4f",
+                                 scan.taus[k], nbkg, fp_mc_tau[k], tp_mc_tau[k]))
+        end
         minlp = vec(minimum(LP0; dims = 2))
         n_le = count(<=(scan.min_log10p), minlp)
         p_scan = (1 + n_le + nfail0) / (nbkg + 1)
         p_scan_limit = n_le + nfail0 == 0
-        log_message("calibration: tau scan on the noise-only and signal realisations (same scan as the measured spectrum)")
-        for k in 1:nscan
-            log_message(@sprintf("calibration:   tau = %.1e  false positives f(p <= 0.05) = %.4f ± %.4f   injected line found in %.4f",
-                                 scan.taus[k], fp_tau[k], err05, tp_tau[k]))
-        end
         log_message(p_scan_limit ?
-            @sprintf("calibration: tau scan: no noise-only realisation reaches the measured smallest p over the scan: p_scan < %.3g", p_scan) :
-            @sprintf("calibration: tau scan: trials-corrected p_scan = %.5g (%d of %d noise-only realisations reach the measured smallest p over the scan)",
+            @sprintf("calibration: tau scan, all thresholds: no noise-only realisation reaches the measured smallest p: p_scan < %.3g", p_scan) :
+            @sprintf("calibration: tau scan, all thresholds: trials-corrected p_scan = %.5g (%d of %d noise-only realisations reach the measured smallest p)",
                      p_scan, n_le + nfail0, nbkg))
-        scanres = (; taus = scan.taus, fp_tau, tp_tau, p_scan, p_scan_limit, min_p = 10.0^scan.min_log10p, best_tau = scan.best_tau)
+        kv = findall(valid)
+        cal_scan = nothing
+        if isempty(kv)
+            log_message("calibration: tau scan: no threshold is calibrated for this spectrum with this filter (SG n = $(cfg.n), m = $(cfg.m)); the background is not followed well enough at any tau tried")
+        else
+            lpv = [scan.rows[k].log10p for k in kv]
+            j = kv[argmin(lpv)]
+            minlp_v = vec(minimum(view(LP0, :, kv); dims = 2))
+            n_lev = count(<=(minimum(lpv)), minlp_v)
+            kmin = first(kv)
+            cal_scan = (; taus = scan.taus[kv], smallest_tau = scan.taus[kmin], T = T_tau[kmin], p = scan.rows[kmin].p, beyond = scan.rows[kmin].beyond,
+                        p_bkg = p_bkg_tau[kmin], p_bkg_limit = p_bkg_tau_limit[kmin], run_frequency_hz = (scan.rows[kmin].run_start_hz, scan.rows[kmin].run_end_hz),
+                        best_tau = scan.taus[j], min_p = 10.0^minimum(lpv),
+                        p_scan = (1 + n_lev + nfail0) / (nbkg + 1), p_scan_limit = n_lev + nfail0 == 0)
+            log_message(@sprintf("calibration: tau scan: calibrated for tau = %s; smallest calibrated tau = %.1e", join([@sprintf("%.0e", t) for t in cal_scan.taus], ", "), cal_scan.smallest_tau))
+            log_message(@sprintf("calibration: tau scan, calibrated thresholds only: smallest p = %.4g at tau = %.1e, trials-corrected p_scan %s %.5g",
+                                 cal_scan.min_p, cal_scan.best_tau, cal_scan.p_scan_limit ? "<" : "=", cal_scan.p_scan))
+        end
+        scanres = (; taus = scan.taus, fp_tau, ks_tau, tp_tau, valid, fp_mc_tau, tp_mc_tau, p_bkg_tau, p_bkg_tau_limit, p_scan, p_scan_limit,
+                   min_p = 10.0^scan.min_log10p, best_tau = scan.best_tau, calibrated = cal_scan)
     end
 
     checkres = nothing
@@ -346,7 +418,7 @@ function calibrate_spectrum(run, S, cfg, nf, data_result; nbkg::Integer, bkg_mod
         isempty(diags) && error("check: no noise-only mock could be analysed")
         dd = residual_diagnostics(S, cfg, data_result)
         checkres = residual_check(dd, diags)
-        smooth = smoothness_diagnostics(S, cfg, nf)
+        smooth = smoothness_diagnostics(S, cfg, nf, x)
         i0, i1 = data_result.run; width = i1 - i0 + 1
         checkres = merge(checkres, (; smooth, run_width = width, passed = checkres.passed && smooth.passed))
         log_message(@sprintf("check: measured residual against %d noise-only mocks (deviation in standard deviations of the mocks, two-sided p; flag below %.0e)",
@@ -354,20 +426,32 @@ function calibrate_spectrum(run, S, cfg, nf, data_result; nbkg::Integer, bkg_mod
         for r in checkres.rows
             log_message(@sprintf("check:   %-18s measured %+.5g   mocks median %+.5g, 99.9%% range [%+.5g, %+.5g]   deviation %+7.2f sd, p = %.3g (rank p %.3g) %s",
                                  r.name, r.value, r.mock_median, r.mock_lo, r.mock_hi, r.deviation, r.p, r.p_rank,
-                                 r.flagged ? (r.verdict ? "<- FLAGGED" : "<- note") : ""))
+                                 r.flagged ? (r.verdict ? "<- outside the mock range" : "<- outside the mock range (informational)") : ""))
         end
         for r in checkres.rows
             r.flagged && log_message("check:   " * r.name * ": " * CHECK_TEXT[r.name])
         end
         log_message(@sprintf("check:   smoothness (App. B): largest relative error of the local noise variance |eps| = %.2e (limit %.0e), largest background change across the window Delta = %.3f %s",
-                             smooth.eps_max, CHECK_EPS_MAX, smooth.delta_max, smooth.passed ? "" : "<- FLAGGED: the background or noise varies too fast for the filter window"))
+                             smooth.eps_max, CHECK_EPS_MAX, smooth.delta_max, smooth.passed ? "" : "<- above the limit: the background or noise changes faster than the filter window assumes"))
         width > cfg.m && log_message(@sprintf("check:   note: the strongest run is %d bins wide, more than the filter half-width m = %d; the test is built for narrow lines and the filter absorbs part of a broad feature",
                                               width, cfg.m))
+        # where: variance of r / (sigma-hat sqrt(q)) in blocks of 4W bins, blocks above 1.3 (mocks: 1 +- ~0.07)
+        rho = data_result.r ./ (data_result.noise.sigma .* sqrt(S.q))
+        B = 4cfg.W; regions = Tuple{Float64,Float64,Float64}[]
+        for k in 1:div(length(rho), B)
+            j = (k - 1) * B + 1:k * B
+            v = sum(abs2, view(rho, j)) / B
+            v > 1.3 && push!(regions, (v, cfg.grid.fref_hz + (j[1] - 1 + cfg.m) * cfg.grid.df_hz, cfg.grid.fref_hz + (j[end] - 1 + cfg.m) * cfg.grid.df_hz))
+        end
+        checkres = merge(checkres, (; regions))
+        isempty(regions) || log_message("check:   residual variance above 1.3 x the fitted noise in: " *
+            join([@sprintf("%.3f\u2013%.3f MHz (%.2f)", a / 1e6, b / 1e6, v) for (v, a, b) in regions], ", ") *
+            "")
         log_message(checkres.passed ?
-            "check: PASSED, the measured residual is consistent with the assumptions of the method (Gaussian, independent bins, noise linear in a smooth background)" :
-            "check: FAILED, the measured spectrum does not follow the noise assumptions of the mocks; neither P_K nor p_bkg can be trusted for it")
+            "check: passed; the measured residual is consistent with the noise model of the mocks (Gaussian, independent bins, noise linear in a smooth background)" :
+            "check: not passed; the measured residual differs from the noise model of the mocks in the quantities marked above, so P_K and p_bkg assume a noise model that does not describe these bins")
     end
-    return (; nbkg, bkg_model, scale, peak, line_offset_hz = offset, n_used = n0, n_failed = nfail0 + nfail1,
+    return (; nbkg, bkg_model, template, scale, peak, line_offset_hz = offset, n_used = n0, n_failed = nfail0 + nfail1,
             n_failed_noise = nfail0, n_failed_signal = nfail1, fail_limit = CALIB_MAX_FAIL,
             n_floored = nfloored, cutoff, fp05, fp05_err = err05, fp01, ks_D = ks.D, ks_p = ks.p, hist,
             tp05, p_bkg, p_bkg_limit, calibrated, flat, T_null = sort(T0), T_signal = T1, check = checkres, scan = scanres)

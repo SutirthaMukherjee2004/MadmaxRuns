@@ -13,6 +13,7 @@ struct FilterSetup
     q::Float64
     Dspk::Matrix{ComplexF64}
     H::Matrix{Float64}
+    Hspan::Matrix{Float64}
     J::Vector{Int}
     pk::PKModel
     pktab::Union{Nothing,PKTable}
@@ -42,9 +43,10 @@ function filter_setup(cfg::PipelineConfig; with_pk::Bool = true, with_boundary::
     end
     H = with_boundary ? boundary_responses(Dspk, G, keep, N, rows) : zeros(0, 0)
     all(isfinite, H) || error("whitened boundary response contains non-finite values")
+    Hspan = with_boundary && cfg.nboundary == BOUNDARY_ALL ? boundary_span(H) : zeros(0, 0)
     pk = PKModel(N, Ng, K; qmax = cfg.qmax, order = cfg.pk_order)
     pktab = with_pk ? pk_table(pk; tmax = pk_tmax) : nothing
     pbctab = with_pk ? pbc_table(Ng; tmax = pk_tmax) : nothing
     return FilterSetup(cfg, F, WSGCache(F, nfull), nfull, N, rows, Ng, G, keep, K, kappa,
-                       noise_pass_fraction(F), Dspk, H, boundary_end_bins(nfull, cfg.m), pk, pktab, pbctab)
+                       noise_pass_fraction(F), Dspk, H, Hspan, boundary_end_bins(nfull, cfg.m), pk, pktab, pbctab)
 end

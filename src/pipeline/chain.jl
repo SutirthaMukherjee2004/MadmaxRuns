@@ -31,7 +31,7 @@ end
 function chain_noise(S, x, noise, checkpoint)
     cfg = S.cfg
     nf = noise === nothing ?
-         estimate_noise(S.F, S.wsg, x; W = cfg.W, estimator = cfg.estimator, tol = cfg.tol, maxit = cfg.maxit) :
+         estimate_noise(S.F, S.wsg, x; W = cfg.W, estimator = cfg.estimator, tol = cfg.tol, maxit = cfg.maxit, c4corr = cfg.c4) :
          noise
     try
         return validate_noise_fit(nf, S.N)
@@ -59,11 +59,16 @@ function chain_whitening(S, x, sigma)
     return (; r, rho, R, C, c, z)
 end
 
-function chain_projection(S, sigma, z)
+function chain_projection(S, x, nf, z)
     S.cfg.boundary_removal || return (; zp = z, boundary = nothing)
+    size(S.H, 1) > 0 || throw(ArgumentError("boundary removal is on (cfg.boundary_removal) but the filter setup has no boundary responses; build it with with_boundary = true"))
+    sigma = nf.sigma
+    # sigma_J weights the ordered patterns (K < all, as in the studies); for K = all the removed span does
+    # not depend on them
     sigmafull = pad_edges(sigma, S.cfg.m)
-    B = boundary_patterns(S.H, sigmafull[S.J], sigma[S.rows], S.kappa; K = S.cfg.nboundary)
-    all(v -> all(isfinite, v), (B.s, B.V, B.uncaptured)) ||
+    B = boundary_patterns(S.H, sigmafull[S.J], sigma[S.rows], S.kappa; K = S.cfg.nboundary,
+                           span = S.cfg.nboundary == BOUNDARY_ALL ? S.Hspan : nothing)
+    all(v -> all(isfinite, v), (B.s, B.V, B.coef, B.uncaptured)) ||
         error("boundary basis contains non-finite values")
     zp = remove_boundary(z, B)
     all(isfinite, zp) || error("boundary projection produced non-finite values")
@@ -113,7 +118,7 @@ function _run_chain(S::FilterSetup, x::AbstractVector, checkpoint;
         chain_whitening(S, x, sigma)
     end
     b = run_stage(checkpoint, :boundary_projection) do
-        chain_projection(S, sigma, w.z)
+        chain_projection(S, x, nf, w.z)
     end
     obs = run_stage(checkpoint, :statistics) do
         chain_statistics(S, w.r, sigma, b.zp; verify = compute_pvalues)
