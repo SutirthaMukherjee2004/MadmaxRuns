@@ -85,22 +85,6 @@ function Eq_second(d::EqData, t::Real)
     return E
 end
 
-# Appendix G: P_K(T < t) = P_BC(T < t | N_g) exp[-N_g sum_q pi0_q (E_q - 1)], pi0_q = 2^-(q+2) Psibar_q(t).
-#
-# Two numerical rules complete Eq. (G.4); both are applied identically in every caller.
-#
-# 1. Long runs. Where the closed form for E_q is undefined (P not positive definite, or 1 + a'_q -> 0)
-#    and returns 0, NaN or Inf, E_q = 0, as stated below Eq. (G.5). This is accepted only when the
-#    dropped run lengths carry negligible weight, sum_dropped pi0_q <= PK_DROP_REL * sum_q pi0_q E_q.
-#    Since E_q <= 1 for long runs, they then change p_K by at most 0.01 %. Otherwise it is an error.
-#
-# 2. Deep tail. Eq. (G.4) is validated against Monte Carlo down to p = 1e-4 (App. G). Below that its
-#    CDF form subtracts nearly equal numbers and the second-order E_q leaves its range of validity
-#    (1 + a'_q -> 0 as t grows). Beyond the switch point t*, where Eq. (G.4) gives p = PK_TAIL_SWITCH
-#    (or the last T at which rule 1 holds, if that comes first), the correction factor is frozen:
-#        p_K(t) = p_BC(t) * p_K(t*) / p_BC(t*),   t > t*.
-#    P_BC is exact (Eq. G.1). The factor p_K/p_BC decreases with t (removing the lowest modes makes
-#    long runs rarer, Eq < 1), so the frozen factor never claims more significance than Eq. (G.4) would.
 const PK_TAIL_SWITCH = 1e-4
 const PK_DROP_REL = 1e-4
 const PK_TAIL_STEP = 0.25
@@ -115,7 +99,7 @@ struct PKModel
     order::Int
     tail_t::Float64
     tail_logratio::Float64
-    xtab::Any                   # order 3: EqIntegralTable (src/stats/pk_exact.jl), otherwise nothing
+    xtab::Any
 end
 function PKModel(N::Integer, Ng::Integer, K::AbstractVector{<:Integer}; qmax::Integer = 60, order::Integer = 2)
     order in (1, 2, 3) || throw(ArgumentError("order must be 1, 2 or 3"))
@@ -137,8 +121,6 @@ function logsumexp_acc(a::Real, b::Real)
     return m + log1p(exp(-abs(a - b)))
 end
 
-# S = sum_q pi0_q (E_q - 1) with rule 1. Returns nothing (non-strict) or throws (strict) when a
-# non-negligible E_q is invalid.
 function pk_terms(M::PKModel, t::Real, Eqf, strict::Bool)
     S = 0.0; lsE = -Inf
     dropped_lpi = -Inf; dropped_q = 0
@@ -178,8 +160,6 @@ function pk_logcdf(M::PKModel, t::Real, Eqf, P0, strict::Bool)
     return result
 end
 
-# log P_BC(T >= t | L). Where p_BC underflows the exact expression (T >~ 1400), the leading Poisson
-# term L sum_q 2^-(q+2) Psibar_q(t) is used; it agrees with the exact tail to 1e-3 from T ~ 40 on.
 function pbc_logsurvival(t::Real, L::Integer)
     l = pbc_logcdf(t, L)
     l < 0 && return log(-expm1(l))
@@ -198,11 +178,11 @@ function pk_tail_match(M::PKModel)
     while lp > target
         nt = t + PK_TAIL_STEP
         nl = logp(nt)
-        isfinite(nl) || break                       # rule 1 fails first: freeze at the last valid T
+        isfinite(nl) || break
         prev, t, lp = t, nt, nl
         t > 1e4 && error("P_K survival does not reach $(PK_TAIL_SWITCH)")
     end
-    if lp <= target                                 # refine the crossing inside [prev, t]
+    if lp <= target
         lo, hi = prev, t
         for _ in 1:60
             mid = (lo + hi) / 2
@@ -215,16 +195,12 @@ function pk_tail_match(M::PKModel)
     return t, lp - pbc_logsurvival(t, M.Ng)
 end
 
-# log P_K(T >= t): Eq. (G.4) up to the switch point, the frozen correction factor beyond it.
 function pk_logsurvival(M::PKModel, t::Real)
     isfinite(t) || throw(DomainError(t, "SQUARES statistic must be finite"))
     t <= 0 && return 0.0
     if t <= M.tail_t
         l = pk_logcdf(M, t, nothing, nothing, false)
         isfinite(l) && l < 0 && return log(-expm1(l))
-        # Rule 1 can fail at an isolated T below the switch point (seen for strong mode removal, e.g.
-        # SG(8, 24) at tau = 1e-7). Freeze the factor p_K/p_BC at the nearest valid T below, as in the
-        # tail; the factor decreases with T, so this is conservative.
         t0 = t
         while t0 > PK_TAIL_STEP
             t0 -= 0.01
@@ -240,7 +216,6 @@ end
 
 pk_cdf(M::PKModel, t::Real; Eqf = nothing, P0 = nothing) =
     Eqf === nothing && P0 === nothing ? -expm1(pk_logsurvival(M, t)) : exp(pk_logcdf(M, t, Eqf, P0, true))
-# p values below the smallest normal Float64 are reported as floatmin(Float64); pk_log10pvalue keeps them.
 pk_pvalue(M::PKModel, t::Real; Eqf = nothing, P0 = nothing) =
     Eqf === nothing && P0 === nothing ? checked_pvalue(max(exp(pk_logsurvival(M, t)), floatmin(Float64)), t) :
     checked_pvalue(-expm1(pk_logcdf(M, t, Eqf, P0, true)), t)

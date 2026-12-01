@@ -1,18 +1,3 @@
-# Validation of the false-positive rate on measured, signal-free spectra.
-#
-# The self-calibration of run_pipeline.jl uses simulated spectra and can only test the method under its
-# own assumptions. The decisive test for an instrument is a set of real spectra that contain no signal
-# (e.g. spectra taken with the signal path blocked, off-resonance configurations, or frequency ranges
-# already excluded): analysed with exactly the settings of the search, their p values must be flat,
-# with f(p <= 0.05) = 0.05 within its binomial error. This script runs the analysis chain on every CSV
-# file of a directory and reports that.
-#
-# usage: julia --project=. -t auto scripts/validate_nulls.jl dir=path/to/spectra [options]
-#   options as in run_pipeline.jl: n m kind tau K c4 W estimator maxit tol pk_order
-#   pattern=.csv   file suffix to select (default .csv)
-#   out=...        per-spectrum results (CSV); default <output_root>/data/null_validation.csv
-#   output_root=results
-
 include(joinpath(@__DIR__, "run_pipeline.jl"))
 
 const VALIDATE_USAGE = """
@@ -54,7 +39,6 @@ function validate_main(args)
                 estimator = Symbol(get("estimator", "window")), c4 = bool_option(get("c4", "true")), boundary_removal = K > 0, nboundary = max(K, 1),
                 pk_order = parse(Int, get("pk_order", "3")), maxit = parse(Int, get("maxit", "60")),
                 tol = parse(Float64, get("tol", "1e-10")))
-        # read all spectra; a file that cannot be read is reported and skipped (it is not a test result)
         spectra = Vector{Any}(undef, length(files))
         for (i, f) in enumerate(files)
             spectra[i] = try
@@ -65,7 +49,6 @@ function validate_main(args)
                 nothing
             end
         end
-        # one filter setup per frequency grid
         setups = Dict{Tuple{Int,Float64,Float64},Any}()
         for sp in spectra
             sp === nothing && continue
@@ -95,7 +78,6 @@ function validate_main(args)
         nread = count(!=("unread"), status); nok = count(==("ok"), status); nfail = nread - nok
         nread == 0 && error("no spectrum could be read")
         pv = p[status .== "ok"]
-        # failed fits count as positives (conservative)
         f05 = (count(<=(0.05), pv) + nfail) / nread
         f01 = (count(<=(0.01), pv) + nfail) / nread
         err05 = sqrt(0.05 * 0.95 / nread)

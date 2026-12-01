@@ -63,8 +63,6 @@ function chain_projection(S, x, nf, z)
     S.cfg.boundary_removal || return (; zp = z, boundary = nothing)
     size(S.H, 1) > 0 || throw(ArgumentError("boundary removal is on (cfg.boundary_removal) but the filter setup has no boundary responses; build it with with_boundary = true"))
     sigma = nf.sigma
-    # sigma_J weights the ordered patterns (K < all, as in the studies); for K = all the removed span does
-    # not depend on them
     sigmafull = pad_edges(sigma, S.cfg.m)
     B = boundary_patterns(S.H, sigmafull[S.J], sigma[S.rows], S.kappa; K = S.cfg.nboundary,
                            span = S.cfg.nboundary == BOUNDARY_ALL ? S.Hspan : nothing)
@@ -75,10 +73,6 @@ function chain_projection(S, x, nf, z)
     return (; zp, boundary = B)
 end
 
-# T is the largest chi^2 of any success run, Eq. (2). It is found by one linear scan
-# (squares_T_run), which gives the same value as RunStatistics.t_obs bit for bit. For the analysed
-# spectrum itself (verify = true) both are computed and must agree, and the RunStatistics value is
-# reported; Monte Carlo replicas use the scan alone.
 function chain_statistics(S, residual, sigma, zp; verify::Bool = false)
     T, i0, i1 = squares_T_run(zp)
     zr = residual[S.rows] ./ (sigma[S.rows] .* sqrt(S.q))

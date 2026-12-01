@@ -1,7 +1,6 @@
 #!/bin/bash
 #PBS -N filterscan
 #PBS -j oe
-# One sub-job per line of $JOBLIST (default batch/jobs_filterscan.txt): arguments for scripts/filter_scan.jl.
 set -eo pipefail
 source "${MADMAX_ROOT:-$PBS_O_WORKDIR}/batch/config.sh"
 cd "$MADMAX_ROOT"

@@ -16,15 +16,6 @@ function Eq_exact(gamma::AbstractVector, q::Integer, t::Real; M::Integer = 200_0
     return d * m, d * sqrt(max(s2 / M - m^2, 0.0) / M)
 end
 
-# E_q without the cumulant expansion of App. G, as a deterministic integral. For the run event of
-# Eq. (G.4) (bins 2..q+1 positive with sum of squares >= t, bins 1 and q+2 negative),
-#     E_q(t) = det(R)^(-1/2) < exp(-x' W x / 2) >_iid,   W = R^-1 - I,
-# with x drawn i.i.d. under the event: v = r u, r^2 ~ chi2_q | r^2 >= t, u uniform on the positive orthant
-# of the sphere, end bins -|N(0,1)|. The end bins are integrated in closed form (bivariate normal
-# orthant), the radius by 64-point Gauss-Legendre quadrature in w = r^2, and the direction is averaged over
-# a fixed set of `ndir` directions (fixed seed, so the result is a deterministic function of gamma, q, t).
-# Used where the second-order form is undefined (long runs, strong mode removal); agrees with the
-# second-order form and with brute-force sampling to ~1 % where both are defined.
 const GL64 = let n = 64
     b = [k / sqrt(4k^2 - 1) for k in 1:n-1]
     E = eigen(SymTridiagonal(zeros(n), b))
@@ -74,17 +65,12 @@ function Eq_integral(d::EqIntegralData, t::Real)
     return d.detfac * 4 / sdet * acc
 end
 
-# Order 3 of P_K: the second-order E_q where it is defined, the integral E_q where it is not. The integral
-# values are tabulated once per model on a grid in t (step EQX_DT) for every (q, t) where the second-order
-# form fails, and interpolated linearly in t.
 const EQX_DT = 0.5
 const EQX_TMAX = 160.0
 struct EqIntegralTable
     t::Vector{Float64}
-    E::Matrix{Float64}          # NaN where the second-order form is defined
+    E::Matrix{Float64}
 end
-# A (q, t) whose total weight N_g pi0_q(t) is below EQX_WEIGHT changes P_K by less than that and gets E_q = 0
-# (the value App. G assigns to undefined long runs) without evaluating the integral.
 const EQX_WEIGHT = 1e-9
 function EqIntegralTable(gamma::AbstractVector, eq::AbstractVector, Ng::Integer)
     tg = collect(0.0:EQX_DT:EQX_TMAX); qmax = length(eq)
@@ -93,7 +79,6 @@ function EqIntegralTable(gamma::AbstractVector, eq::AbstractVector, Ng::Integer)
         E = Eq_second(eq[q], tg[k])
         bad[q, k] = !(isfinite(E) && E > 0)
     end
-    # also the grid neighbours of a failure, so that every t inside a failing interval is bracketed
     need = copy(bad)
     for q in 1:qmax, k in eachindex(tg)
         bad[q, k] && (need[q, max(1, k - 1)] = true; need[q, min(end, k + 1)] = true)

@@ -27,8 +27,6 @@ function weighted_smooth(c::WSGCache, x::AbstractVector, wt::AbstractVector)
     sw = nf / sum(wt)
     w = wt .* sw
     W = rfft_cached(w); WX = rfft_cached(w .* x)
-    # Sliding weighted moments sum_d w_(i+d) d^p (p = 0..2n) and sum_d w_(i+d) x_(i+d) d^p (p = 0..n),
-    # as FFT correlations with the kernels d^p; columns of Mom and Yv. Buffers are reused.
     Mom = Matrix{Float64}(undef, N, 2n + 1); Yv = Matrix{Float64}(undef, N, n + 1)
     Ybuf = similar(W); vbuf = Vector{Float64}(undef, nf)
     for p in 0:2n
@@ -68,10 +66,6 @@ function weighted_smooth_direct(F::SGFilter, x::AbstractVector, wt::AbstractVect
     end for i in 1:N]
 end
 
-# SG edge rule. Interior bins i = m+1 .. nfull-m keep the centred value a_0 of their own window. For the
-# first m bins the first complete window (bins 1 .. 2m+1, centre m+1) is fitted with the same degree,
-# kernel and weights, and its polynomial is evaluated off-centre at d = (i - (m+1))/m; the last m bins
-# use the last window in the same way. A degree-n polynomial is reproduced exactly in every bin.
 function sg_edge_values(F::SGFilter, x::AbstractVector, wt::AbstractVector)
     m, n = F.m, F.n; nf = length(x)
     length(wt) == nf && nf >= 2m + 1 || throw(DimensionMismatch("x and wt need the same length >= 2m+1"))
@@ -86,7 +80,6 @@ function sg_edge_values(F::SGFilter, x::AbstractVector, wt::AbstractVector)
     return lo[1:m], hi[m+2:end]
 end
 
-# Full-length weighted SG smooth with the edge rule (nfull bins).
 function smooth_full(c::WSGCache, x::AbstractVector, wt::AbstractVector)
     lo, hi = sg_edge_values(c.F, x, wt)
     return [lo; weighted_smooth(c, x, wt); hi]

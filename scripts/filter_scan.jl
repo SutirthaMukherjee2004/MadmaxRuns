@@ -1,17 +1,3 @@
-# Calibrated tau scan for several SG filters, on the paper's mock spectrum and (optionally) on a
-# measured spectrum. For each filter, run_pipeline.jl is run with a tau scan and a Monte Carlo
-# calibration; the per-tau false-positive rate f(p <= 0.05) of the noise-only mocks and the detection
-# rate of an injected 3 sigma axion line are stored in <output_root>/data/filterscan/<label>_<filter>.jls.
-# plots/scripts/plot_filter_scan.jl draws them.
-#
-# usage: julia --project=. -t auto scripts/filter_scan.jl [input=spectrum.dat] [label=name]
-#            [filters=SG:4:64,SG:4:32,SG:6:64,SG:6:48,SG:6:32,SG:8:64,SG:8:48,SGW:8:64]
-#            [taus=1e-9,1e-8,...,0.2] [nbkg=1000] [template=n,m] [model=hetero level=0.05]
-#            [mock=true] [output_root=results]
-# Without input= only the paper mock spectrum is scanned. For a measured spectrum the calibration uses
-# its own fitted background (SG smooth with the analysed filter, applied twice; template=n,m fixes one
-# smoother for all filters) and fitted noise.
-
 include(joinpath(@__DIR__, "run_pipeline.jl"))
 
 const DEFAULT_FILTERS = "SG:4:64,SG:4:32,SG:6:64,SG:6:48,SG:6:32,SG:8:64,SG:8:48,SGW:8:64"
@@ -51,7 +37,7 @@ function filter_scan_main(args)
     if haskey(kw, "input")
         label = g("label", splitext(basename(kw["input"]))[1])
         spec = ["input=$(kw["input"])"]
-        haskey(kw, "template") && push!(spec, "template=$(kw["template"])")   # default: each filter's own (n, m)
+        haskey(kw, "template") && push!(spec, "template=$(kw["template"])")
         push!(spectra, (label, spec))
     end
     isempty(spectra) && throw(ArgumentError("nothing to scan: give input= or keep mock=true"))

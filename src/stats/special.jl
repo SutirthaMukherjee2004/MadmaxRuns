@@ -5,8 +5,6 @@ Phiinv(p::Real) = -sqrt(2) * erfcinv(2p)
 
 chisq_moment(q::Integer, s::Real) = exp(s * log(2) + loggamma(q / 2 + s) - loggamma(q / 2))
 
-# log of the regularised upper incomplete gamma function Q(a, x). Where Q underflows (deep tail,
-# x >> a) the asymptotic series Gamma(a, x) ~ x^(a-1) e^(-x) sum_k (a-1)...(a-k) / x^k is used.
 function log_gamma_q(a::Real, x::Real)
     x <= 0 && return 0.0
     Q = gamma_inc(a, x)[2]

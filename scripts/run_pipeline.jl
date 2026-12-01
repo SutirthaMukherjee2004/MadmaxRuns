@@ -2,10 +2,6 @@ using MadmaxRuns, DelimitedFiles, Random, Printf, Statistics, LinearAlgebra
 const MR = MadmaxRuns
 include(joinpath(@__DIR__, "spectrum_calibration.jl"))
 
-# Reads frequency_hz,power (or power alone on the paper grid). Columns may be separated by commas, tabs
-# or spaces; lines starting with # are comments. The frequencies must be uniformly spaced: a deviation
-# from the straight line through the first and last frequency of up to GRID_TOL of the bin width is
-# accepted as rounding in the file (it is reported), anything larger is refused.
 const GRID_TOL = 1e-3
 
 function read_spectrum(path)
@@ -39,9 +35,6 @@ function read_spectrum(path)
     return x, MR.SpectrumGrid(n, df, f[1])
 end
 
-# K=all (default): remove every boundary pattern above round-off, i.e. the whole span of the responses
-# to the end bins, so the result does not depend on what the spectrum or a mock holds in its first and
-# last 2m bins. K=0 switches the removal off; K=6 is the paper's setting.
 function parse_K(value)
     lowercase(value) == "all" && return MR.BOUNDARY_ALL
     K = tryparse(Int, value)
@@ -185,12 +178,6 @@ function score_spectrum(run, cfg, x; seed, nnull, nfilt, filt_reestimate, out, c
     end
 end
 
-# Threshold scan for one spectrum and one SG filter (tauscan=true or taus=...). The noise fit does not
-# depend on tau (steps 2-3), so it is done once and reused; steps 4-10 are repeated at every tau with
-# that tau's Fourier mask, boundary patterns and P_K. With the boundary term removed, every small tau is
-# valid (paper Sec. 3.7, Fig. 11) and the scan shows how stable a result is. Taking the smallest p
-# over the scan is a choice among several correlated tests; the calibration therefore repeats the same
-# scan on every noise-only realisation and reports p_scan, the trials-corrected probability.
 const DEFAULT_SCAN_TAUS = [1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 0.05, 0.2]
 
 function scan_tau(S, cfg, x, nf, taus)
@@ -214,12 +201,9 @@ function scan_tau(S, cfg, x, nf, taus)
     return (; taus, setups, rows, min_log10p = rows[k].log10p, best_tau = rows[k].tau)
 end
 
-# First and last frequency (Hz) of the strongest run; tested bin j is row j + 2m of the input.
 run_frequencies(cfg, run) = run[1] > 0 ?
     (cfg.grid.fref_hz + (run[1] + 2cfg.m - 1) * cfg.grid.df_hz, cfg.grid.fref_hz + (run[2] + 2cfg.m - 1) * cfg.grid.df_hz) : (NaN, NaN)
 
-# Final summary: what was measured, which checks passed, and down to which p the significance is
-# calibrated (P_K: validated to 1e-4 in App. G; p_bkg: resolution 1/(nbkg + 1)).
 function result_summary(cfg, S, r, log10p, run_freq, cal)
     checked = cal !== nothing && cal.check !== nothing
     cs = cal === nothing || cal.scan === nothing ? nothing : cal.scan.calibrated

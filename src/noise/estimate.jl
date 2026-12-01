@@ -15,7 +15,6 @@ sigma_profile(f::NoiseFit) = f.sigma
 
 pad_edges(v::AbstractVector, m::Integer) = [fill(v[1], m); v; fill(v[end], m)]
 
-# c4(k) = E[s]/sigma for a sample standard deviation with k degrees of freedom.
 c4(k::Integer) = exp(0.5 * log(2 / k) + loggamma((k + 1) / 2) - loggamma(k / 2))
 
 function window_fit(x::AbstractVector, W::Integer, wt::AbstractVector; c4corr::Bool = false)
@@ -92,7 +91,6 @@ function estimate_noise(F::SGFilter, cache::WSGCache, x::AbstractVector; W::Inte
     conv = false; flused = false; nit = 0
     sig = s0 .+ s1 .* bhat
     for k in 1:maxit
-        # end bins: the noise model on the edge-rule background (no constant padding)
         lo, hi = sg_edge_values(F, x, wt)
         sf = [s0 .+ s1 .* lo; sig; s0 .+ s1 .* hi]
         fl = floor_frac * mean(abs, sf)
@@ -112,16 +110,13 @@ function estimate_noise(F::SGFilter, cache::WSGCache, x::AbstractVector; W::Inte
     return NoiseFit(s0, s1, bhat, sig, nit, conv, flused, h0, h1, estimator, W)
 end
 
-# Full-length (nfull bins) fitted background and noise of a fit: interior bins from the fit itself, the
-# first and last m bins from the SG edge rule with the fitted weights. For a fit with given noise
-# (no sigma0, sigma1) the end bins of sigma are those of the nearest interior bin.
 function noise_full(F::SGFilter, x::AbstractVector, fit::NoiseFit)
     m = F.m
     isfinite(fit.sigma0) && isfinite(fit.sigma1) || return pad_edges(fit.bhat, m), pad_edges(fit.sigma, m)
     sf = pad_edges(fit.sigma, m)
     wt = 1 ./ sf .^ 2
     lo = hi = Float64[]
-    for _ in 1:2           # weights of the end bins from the edge-rule noise, one refinement
+    for _ in 1:2
         lo, hi = sg_edge_values(F, x, wt)
         sf = [fit.sigma0 .+ fit.sigma1 .* lo; fit.sigma; fit.sigma0 .+ fit.sigma1 .* hi]
         wt = 1 ./ max.(sf, 0.1 * mean(abs, sf)) .^ 2

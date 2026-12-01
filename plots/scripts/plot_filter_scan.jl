@@ -1,12 +1,3 @@
-# Draws the calibrated tau scans of scripts/filter_scan.jl in the style of the paper figures.
-# Top row: false-positive rate f(p <= 0.05) of the noise-only mocks against tau (grey band: 0.05 +- 3
-# sigma binomial); filled markers where the calibration marks tau as calibrated, open ones where not.
-# Bottom row: fraction of mocks in which the injected 3 sigma axion line has p <= 0.05.
-# One column per spectrum (paper mock first, then each measured spectrum).
-#
-# usage: julia --project=plots plots/scripts/plot_filter_scan.jl [data_dir] [out_dir]
-#        defaults: results/data/filterscan, results/paperplots; writes filterscan.pdf and filterscan.png
-
 using MadmaxRuns, MadmaxRunsPlots, CairoMakie
 const MP = MadmaxRunsPlots
 
@@ -14,7 +5,6 @@ datadir = length(ARGS) >= 1 ? ARGS[1] : joinpath("results", "data", "filterscan"
 outdir = length(ARGS) >= 2 ? ARGS[2] : joinpath("results", "paperplots")
 isdir(datadir) || error("no filter scans in $datadir; run scripts/filter_scan.jl first")
 
-# file name: <label>_<kind>_<n>_<m>.jls
 runs = Dict{String,Vector{Any}}()
 for f in sort(readdir(datadir))
     endswith(f, ".jls") || continue
@@ -60,7 +50,7 @@ for (j, l) in enumerate(labels)
                  marker = mk, markersize = 6)
         lines!(bx, s.taus, s.tp_tau; color = c, linewidth = 1.1, label = fname(r))
         scatter!(bx, s.taus, s.tp_tau; color = c, marker = mk, markersize = 5)
-        if hasproperty(s, :fp_mc_tau)            # Monte Carlo p (H0^filt null), dashed
+        if hasproperty(s, :fp_mc_tau)
             lines!(ax, s.taus, max.(s.fp_mc_tau, 0.016); color = c, linewidth = 1.0, linestyle = :dash)
             lines!(bx, s.taus, s.tp_mc_tau; color = c, linewidth = 1.0, linestyle = :dash)
         end

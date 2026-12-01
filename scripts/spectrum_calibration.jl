@@ -1,13 +1,3 @@
-# Calibration of the single-spectrum mode against an ensemble of mock spectra (Sec. 2.6, 2.7, 3.7).
-# For one measured spectrum, mock spectra are generated with the noise model fitted to that spectrum,
-# on many background realisations, and passed through the same chain with the same settings. The
-# p values of the noise-only mocks must be flat (f(p <= 0.05) ~ 0.05); the injected axion line
-# shows the detection rate; the rank of the measured T among the noise-only mocks gives a p value
-# that does not rely on the P_K formula. With check=true the measured residual is also compared with
-# the same noise-only mocks through a set of diagnostics (normality, whiteness, noise model), which
-# tests whether the measured spectrum itself obeys the assumptions the mocks are built on. Only the
-# study mode generates its own mock grids; this file is used by scripts/run_pipeline.jl alone.
-
 const CALIB_BLOCK = 128
 
 function ask_background_count(default::Integer)
@@ -21,7 +11,6 @@ function ask_background_count(default::Integer)
     return n
 end
 
-# Kolmogorov-Smirnov distance from the uniform distribution and its asymptotic p value.
 function ks_uniform(p::AbstractVector{<:Real})
     u = sort(collect(Float64, p)); n = length(u)
     n == 0 && return (D = NaN, p = NaN)
@@ -44,8 +33,6 @@ function calibration_background_scale(grid, bhat)
     return median(bhat) / mb
 end
 
-# Eq. (27) is defined on the paper band and is negative below about 4 MHz; it can be used for mocks only
-# on a grid inside that band where it is positive in every bin.
 function paper_model_valid(grid)
     P = MR.PAPER_GRID
     lo = P.fref_hz; hi = P.fref_hz + (P.nbins - 1) * P.df_hz
@@ -57,8 +44,6 @@ end
 on_paper_grid(grid) = grid.nbins == MR.PAPER_GRID.nbins && isapprox(grid.df_hz, MR.PAPER_GRID.df_hz; rtol = 1e-6) &&
                       isapprox(grid.fref_hz, MR.PAPER_GRID.fref_hz; rtol = 1e-6)
 
-# bkg_model=auto: the paper model for a spectrum on the paper grid (the setting of the paper's mocks),
-# the fitted background of the spectrum otherwise.
 function resolve_bkg_model(bkg_model::Symbol, grid)
     bkg_model == :auto && return on_paper_grid(grid) ? :paper : :data
     bkg_model == :paper && !paper_model_valid(grid) &&
@@ -66,13 +51,9 @@ function resolve_bkg_model(bkg_model::Symbol, grid)
     return bkg_model
 end
 
-# Mock background from the measured spectrum: the weighted SG smooth with the edge rule (no constant at
-# the ends), applied twice to reduce the imprint of the measured noise. Full length, nfull bins.
 function calibration_template(S, x, nf; template = nothing)
     sfull = MR.noise_full(S.F, x, nf)[2]
     wt = 1 ./ max.(sfull, 0.1 * mean(abs, sfull)) .^ 2
-    # template smoother: the analysis filter, or (template = (n, m)) another SG filter. A smoother that
-    # passes less of the modes kept by the analysis filter puts less of the measured noise into the mocks.
     c = template === nothing ? S.wsg : MR.WSGCache(SGFilter(template[1], template[2]; kind = :SG), length(x))
     b1 = MR.smooth_full(c, x, wt)
     return MR.smooth_full(c, b1, wt)
@@ -96,22 +77,10 @@ function calibration_line_centre(grid, m)
     return b, off
 end
 
-# Fraction of mock chains that may fail (noise fit not converged or non-positive) before the
-# calibration is declared unreliable.
 const CALIB_MAX_FAIL = 0.01
-# Two-sided p value below which a residual diagnostic is flagged (check mode). Each diagnostic is an
-# average over ~N_g bins or ~N_g/W windows, so across the mocks it is close to Gaussian (central limit
-# theorem); the flag uses the standardised deviation d = (x - mean)/std of the mocks, p = 2 Phi(-|d|).
-# The empirical rank p is printed as a cross-check; it cannot go below 2/(nbkg + 1).
 const CHECK_ALPHA = 1e-3
 const CHECK_MIN_MOCKS = 100
 
-# Diagnostics of one processed spectrum (check mode). z is the whitened residual after the boundary
-# projection on the tested bins, rho = r / (sigma_hat sqrt(q)) the normalised raw residual. Each
-# diagnostic targets one assumption of the paper; under the assumptions the noise-only mocks reproduce
-# their distribution, and the measured spectrum is compared with it. All diagnostics except the two
-# extreme-value notes are computed outside +-2m bins around the strongest run, in the data and in every
-# mock alike, so that a narrow line - the signal searched for - does not count as a violation.
 const CHECK_NAMES = ("variance", "skewness", "excess_kurtosis", "lag1_autocorr", "autocorr_rms",
                      "noise_slope", "noise_curvature", "window_dispersion", "leakage", "max_z", "neg_min_z")
 const CHECK_VERDICT = ("variance", "skewness", "excess_kurtosis", "lag1_autocorr", "autocorr_rms",
@@ -128,7 +97,7 @@ const CHECK_TEXT = Dict(
     "leakage" => "rms of the sliding mean of r/sigma_hat over 2m+1 bins: background removed by the filter (App. B)",
     "max_z" => "largest positive excursion (a strong line also raises it)",
     "neg_min_z" => "largest negative excursion (a dip or a glitch)")
-const CHECK_EPS_MAX = 0.01     # App. B: largest relative error of E[r_i^2] from the noise change in the window
+const CHECK_EPS_MAX = 0.01
 const CHECK_LAGS = 250
 
 function sliding_mean(v::AbstractVector, h::Integer)
@@ -147,15 +116,13 @@ function residual_diagnostics(S, cfg, res)
     z = res.zp; n = length(z)
     sigma = res.noise.sigma; bhat = res.noise.bhat; rows = S.rows
     rho = res.r[rows] ./ (sigma[rows] .* sqrt(S.q))
-    # Exclude the strongest run and 2m bins on each side (the filter spreads a line over +-m bins), so
-    # that a narrow line does not enter the noise diagnostics. The same is done in every mock.
     i0, i1 = res.run
     keep = trues(n)
     i0 > 0 && (keep[max(1, i0 - 2cfg.m):min(n, i1 + 2cfg.m)] .= false)
     nk = count(keep)
     zk = z[keep]
     mu = sum(zk) / nk
-    d = (z .- mu) .* keep                       # masked bins set to zero for the correlations
+    d = (z .- mu) .* keep
     dk = zk .- mu
     m2 = sum(abs2, dk) / nk; m3 = sum(v -> v^3, dk) / nk; m4 = sum(v -> v^4, dk) / nk
     lag1 = sum(d[i] * d[i+1] for i in 1:n-1) / (sum(keep[i] & keep[i+1] for i in 1:n-1) * m2)
@@ -176,9 +143,6 @@ function residual_diagnostics(S, cfg, res)
             window_dispersion = sqrt(sum(abs2, sc) / nwk), leakage = leak, max_z = maximum(z), neg_min_z = -minimum(z))
 end
 
-# App. B, Eq. (B.2): relative error of E[r_i^2] = q sigma_i^2 caused by the change of the fitted noise
-# inside the filter window, eps_i = (1/q) sum_{0<|d|<=m} g_d^2 (sigma_(i+d)^2 / sigma_i^2 - 1), and
-# Eq. (B.4)-(B.5): the largest relative change Delta_i of the fitted background across the window.
 function smoothness_diagnostics(S, cfg, nf, x)
     m = cfg.m; g = S.F.g; q = S.q
     bfull, sfull = MR.noise_full(S.F, x, nf)
@@ -223,9 +187,6 @@ function residual_check(data_diag, mock_diags)
     return (; rows, passed, alpha = CHECK_ALPHA)
 end
 
-# A mock chain may fail only in the ways a real noise fit can fail: no convergence, a non-positive
-# noise level, or a singular weighted fit. Any other error is a bug or a resource problem and stops the
-# calibration instead of being counted.
 function is_fit_failure(err)
     err isa PosDefException && return true
     err isa SingularException && return true
@@ -311,9 +272,6 @@ function calibrate_spectrum(run, S, cfg, x, nf, data_result; nbkg::Integer, bkg_
     p0 = [MR.pk_pvalue(S.pk, t) for t in T0]
     cutoff = MR.pk_threshold(t -> MR.pk_cdf(S.pk, t), 0.05; lo = 1.0, hi = 150.0, tol = 1e-6)
     n0 = length(T0)
-    # Failed noise-only chains are counted against the method: as false positives in the rates and as
-    # realisations with T above the measured one in p_bkg. Leaving them out could thin the tail of the
-    # null distribution if failures occur preferentially for extreme spectra.
     fp05 = (count(>(cutoff), T0) + nfail0) / nbkg
     fp05_ok = count(>(cutoff), T0) / n0
     fp01 = (count(<=(0.01), p0) + nfail0) / nbkg
@@ -323,7 +281,7 @@ function calibrate_spectrum(run, S, cfg, x, nf, data_result; nbkg::Integer, bkg_
     tp05 = isempty(T1) ? NaN : count(>(cutoff), T1) / length(T1)
     n_ge = count(>=(T_obs), T0)
     p_bkg = (1 + n_ge + nfail0) / (nbkg + 1)
-    p_bkg_limit = n_ge + nfail0 == 0                 # no realisation reached T: only an upper limit
+    p_bkg_limit = n_ge + nfail0 == 0
     flat = abs(fp05 - 0.05) <= 3 * err05 && abs(fp05_ok - 0.05) <= 3 * err05 && ks.p > 0.01
     enough = frac0 <= CALIB_MAX_FAIL
     calibrated = flat && enough
@@ -361,9 +319,6 @@ function calibrate_spectrum(run, S, cfg, x, nf, data_result; nbkg::Integer, bkg_
         T_tau = [row.T for row in scan.rows]
         p_bkg_tau = [(1 + count(>=(T_tau[k]), view(TS0, :, k)) + nfail0) / (nbkg + 1) for k in 1:nscan]
         p_bkg_tau_limit = [count(>=(T_tau[k]), view(TS0, :, k)) + nfail0 == 0 for k in 1:nscan]
-        # A threshold is calibrated when its noise-only p values are flat, by the same rule as above. The
-        # decision uses the mocks only, never the measured T, so the trials correction over the
-        # calibrated thresholds below remains exact.
         valid = [abs(fp_tau[k] - 0.05) <= 3 * err05 && abs(fp_tau_ok[k] - 0.05) <= 3 * err05 && ks_tau[k] > 0.01 && enough for k in 1:nscan]
         log_message("calibration: tau scan on the noise-only and signal realisations (same scan as the measured spectrum)")
         for k in 1:nscan
@@ -371,8 +326,6 @@ function calibrate_spectrum(run, S, cfg, x, nf, data_result; nbkg::Integer, bkg_
                                  scan.taus[k], fp_tau[k], err05, ks_tau[k], valid[k] ? "calibrated" : "not calibrated", tp_tau[k],
                                  T_tau[k], p_bkg_tau_limit[k] ? "<" : "=", p_bkg_tau[k]))
         end
-        # Monte Carlo reference without P_K: per tau, the paper's H0^filt null (white noise with the
-        # spectrum's fitted sigma-hat through the same chain); a mock's Monte Carlo p is its rank in it.
         nulls = MR.run_stage(run, :calibration_mc_nulls) do
             [sort(MR.null_filt(scan.setups[k], [nf.sigma], nbkg; seed = seed + 307, reestimate = false).T) for k in 1:nscan]
         end
@@ -435,7 +388,6 @@ function calibrate_spectrum(run, S, cfg, x, nf, data_result; nbkg::Integer, bkg_
                              smooth.eps_max, CHECK_EPS_MAX, smooth.delta_max, smooth.passed ? "" : "<- above the limit: the background or noise changes faster than the filter window assumes"))
         width > cfg.m && log_message(@sprintf("check:   note: the strongest run is %d bins wide, more than the filter half-width m = %d; the test is built for narrow lines and the filter absorbs part of a broad feature",
                                               width, cfg.m))
-        # where: variance of r / (sigma-hat sqrt(q)) in blocks of 4W bins, blocks above 1.3 (mocks: 1 +- ~0.07)
         rho = data_result.r ./ (data_result.noise.sigma .* sqrt(S.q))
         B = 4cfg.W; regions = Tuple{Float64,Float64,Float64}[]
         for k in 1:div(length(rho), B)

@@ -26,18 +26,14 @@ end
 
 struct BoundaryBasis
     s::Vector{Float64}
-    V::Matrix{Float64}          # the K patterns v_k on the tested bins (formed only for K <= BOUNDARY_FORM_V)
+    V::Matrix{Float64}
     uncaptured::Vector{Float64}
     K::Int
-    coef::Matrix{Float64}       # nJ x K: v_k = (H * coef[:, k]) ./ sigmatest
-    H::AbstractMatrix{Float64}  # shared with the filter setup, not copied
+    coef::Matrix{Float64}
+    H::AbstractMatrix{Float64}
     sigmatest::Vector{Float64}
 end
 
-# K = BOUNDARY_ALL removes the whole span of the end-bin responses. Its basis is taken from an exact SVD
-# of H, once per filter setup (boundary_span); singular values below BOUNDARY_SPAN_RTOL * s_1 are round-off
-# (for SG(4,64) the spectrum drops from ~1e-7 s_1 straight to ~1e-13 s_1). The Gram matrix used for the
-# ordered patterns is accurate only to ~1e-8 s_1 and is used for K < all.
 const BOUNDARY_RTOL = 1e-12
 const BOUNDARY_SPAN_RTOL = 1e-10
 const BOUNDARY_ALL = typemax(Int)
@@ -68,8 +64,6 @@ function boundary_patterns(H::AbstractMatrix, sigmaJ::AbstractVector, sigmatest:
     unc = iszero(tot) ? zeros(length(s)) :
           [max(0.0, 1 - sum(abs2, s[1:k]) / tot) for k in eachindex(s)]
     if K == BOUNDARY_ALL && span !== nothing
-        # whole span: z ./ ... is projected on span(diag(1/sigmatest) * Q), Q orthonormal; the weights
-        # sigma_J do not change a span. coef is empty to mark this mode, H holds Q.
         return BoundaryBasis(s, zeros(0, 0), unc, size(span, 2), zeros(0, 0), span, collect(Float64, sigmatest))
     end
     rank = isempty(lambda) || lambda[1] <= 0 ? 0 : count(>(BOUNDARY_RTOL * lambda[1]), lambda)
@@ -79,11 +73,10 @@ function boundary_patterns(H::AbstractMatrix, sigmaJ::AbstractVector, sigmatest:
     return BoundaryBasis(s, V, unc, K, coef, H, collect(Float64, sigmatest))
 end
 
-# z - sum_k v_k (v_k' z). For large K the patterns are not formed: v_k' z = coef_k' H' (z ./ sigmatest).
 function remove_boundary(z::AbstractVector, B::BoundaryBasis)
     B.K == 0 && return collect(z)
     isempty(B.V) || return z .- B.V * (B.V' * z)
-    if isempty(B.coef)                      # whole span: least squares on Y = Q ./ sigmatest (well conditioned)
+    if isempty(B.coef)
         Y = B.H ./ B.sigmatest
         C = cholesky!(Symmetric(BLAS.syrk('U', 'T', 1.0, Y), :U))
         return z .- Y * (C \ (Y' * z))
